@@ -18,6 +18,75 @@ fn global_test_lock() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Point `jcode_dir()` at an empty per-run directory for the whole test binary.
+///
+/// Without this, every test that needs telemetry *enabled* fails on the machine
+/// of any developer who has opted out, because `is_enabled()` reads the real
+/// `~/.jcode/no_telemetry`. `begin_session_with_mode` then returns early,
+/// leaving `SESSION_STATE` as `None`, and the first `expect(...)` panics while
+/// holding the lock and poisons it for everyone else. A single marker file in a
+/// developer's home directory is enough to turn 12 tests red.
+///
+/// The tests must also not *write* into a real jcode home: they create install
+/// IDs and milestone markers as a side effect.
+fn isolate_jcode_home() {
+    // A `tempfile::TempDir` stored in a `static` is never dropped, because Rust
+    // does not run destructors for statics, so that approach leaks one
+    // directory per `cargo test` run. Use a per-process directory under a
+    // shared parent instead: concurrent test processes cannot clobber each
+    // other, and each run sweeps the leftovers of runs that died before they
+    // could clean up, so the total stays bounded instead of growing forever.
+    static HOME: OnceLock<std::path::PathBuf> = OnceLock::new();
+    let dir = HOME.get_or_init(|| {
+        let root = std::env::temp_dir().join("jcode-telemetry-core-tests");
+        sweep_stale_test_homes(&root);
+        let dir = root.join(std::process::id().to_string());
+        // A previous process with this pid may have left the directory behind.
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp jcode home");
+        dir
+    });
+    // Set unconditionally rather than once: individual tests remove telemetry
+    // env vars, and a stray removal of this one would silently reintroduce the
+    // dependency on the developer's real home directory.
+    jcode_core::env::set_var("JCODE_HOME", dir);
+}
+
+/// Remove test homes left behind by earlier runs, best effort.
+///
+/// Entries are named by pid, so a crashed run cannot clean up after itself.
+/// This suite finishes in well under a second, so anything untouched for ten
+/// minutes belongs to a dead run, and the steady state is a handful of small
+/// directories rather than one more on every `cargo test`.
+fn sweep_stale_test_homes(root: &std::path::Path) {
+    const STALE_AFTER: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let age = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|modified| std::time::SystemTime::now().duration_since(modified).ok());
+        if age.is_some_and(|age| age > STALE_AFTER) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+fn lock_test_env() -> std::sync::MutexGuard<'static, ()> {
+    let guard = global_test_lock();
+    isolate_jcode_home();
+    guard
+}
+
+fn lock_telemetry_test_state() -> std::sync::MutexGuard<'static, ()> {
+    let guard = global_test_lock();
+    isolate_jcode_home();
+    guard
+}
+
 #[test]
 fn permanent_telemetry_statuses_trip_the_process_breaker() {
     assert!(telemetry_status_is_permanent(400));
@@ -57,14 +126,6 @@ fn background_delivery_queue_is_bounded() {
 #[test]
 fn telemetry_endpoint_uses_production_custom_domain() {
     assert_eq!(TELEMETRY_ENDPOINT, "https://telemetry.jcode.sh/v1/event");
-}
-
-fn lock_test_env() -> std::sync::MutexGuard<'static, ()> {
-    global_test_lock()
-}
-
-fn lock_telemetry_test_state() -> std::sync::MutexGuard<'static, ()> {
-    global_test_lock()
 }
 
 #[test]
