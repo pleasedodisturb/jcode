@@ -3370,6 +3370,126 @@ fn filter_cli_model_routes_for_choice(
         filtered
     }
 }
+
+pub enum TelemetrySubcommand {
+    Status { json: bool },
+    Enable,
+    Disable,
+}
+
+/// Render a telemetry status snapshot as human-readable lines.
+///
+/// Split from I/O so the wording can be asserted in tests without capturing
+/// stdout, and so the JSON and human paths provably describe the same snapshot.
+fn format_telemetry_status(status: &crate::telemetry::TelemetryStatus) -> String {
+    let mut out = String::new();
+    let state = if status.enabled {
+        "enabled"
+    } else {
+        "disabled"
+    };
+    out.push_str(&format!("Anonymous usage telemetry: {state}\n"));
+
+    if let Some(source) = status.opt_out_source {
+        out.push_str(&format!("  Disabled by: {}\n", source.label()));
+        if !source.is_reversible_by_cli() {
+            out.push_str(
+                "  This is an environment opt-out, so `jcode telemetry enable` cannot\n  \
+                 override it. Unset the variable to re-enable.\n",
+            );
+        }
+    }
+
+    out.push_str(&format!(
+        "Prompt/transcript content sharing: {}\n",
+        if status.content_sharing {
+            "opted in"
+        } else {
+            "off"
+        }
+    ));
+
+    match &status.install_id {
+        Some(id) => out.push_str(&format!("Anonymous install ID: {id}\n")),
+        None => out.push_str("Anonymous install ID: none yet (no event has been sent)\n"),
+    }
+
+    out.push_str(&format!("Endpoint: {}\n", status.endpoint));
+    out.push_str(&format!("Schema version: {}\n", status.schema_version));
+    out.push_str(&format!(
+        "Build channel: {} (git checkout: {}, CI: {}, cargo: {})\n",
+        status.provenance.build_channel,
+        status.provenance.is_git_checkout,
+        status.provenance.is_ci,
+        status.provenance.ran_from_cargo,
+    ));
+    out.push_str("\nWhat is sent, and what is never sent: see TELEMETRY.md\n");
+    out.push_str("Opt out with any of:\n");
+    out.push_str("  jcode telemetry disable\n");
+    out.push_str("  export JCODE_NO_TELEMETRY=1\n");
+    out.push_str("  export DO_NOT_TRACK=1\n");
+    out
+}
+
+fn telemetry_status_json(status: &crate::telemetry::TelemetryStatus) -> serde_json::Value {
+    serde_json::json!({
+        "enabled": status.enabled,
+        "opt_out_source": status.opt_out_source.map(|s| s.label()),
+        "opt_out_reversible_by_cli": status
+            .opt_out_source
+            .map(|s| s.is_reversible_by_cli()),
+        "content_sharing": status.content_sharing,
+        "install_id": status.install_id,
+        "endpoint": status.endpoint,
+        "schema_version": status.schema_version,
+        "build_channel": status.provenance.build_channel,
+        "is_git_checkout": status.provenance.is_git_checkout,
+        "is_ci": status.provenance.is_ci,
+        "ran_from_cargo": status.provenance.ran_from_cargo,
+    })
+}
+
+pub fn run_telemetry_command(cmd: TelemetrySubcommand) -> Result<()> {
+    match cmd {
+        TelemetrySubcommand::Status { json } => {
+            let status = crate::telemetry::status();
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&telemetry_status_json(&status))?
+                );
+            } else {
+                print!("{}", format_telemetry_status(&status));
+            }
+        }
+        TelemetrySubcommand::Enable => {
+            let persisted = crate::telemetry::set_usage_telemetry_enabled(true);
+            if !persisted {
+                anyhow::bail!("failed to persist telemetry preference");
+            }
+            // An env opt-out still wins at runtime, so reporting plain success
+            // here would tell the user something untrue.
+            if let Some(source) = crate::telemetry::opt_out_source() {
+                println!(
+                    "Removed the opt-out marker, but telemetry is still disabled by {}.\n\
+                     Unset that variable to re-enable.",
+                    source.label()
+                );
+            } else {
+                println!("Anonymous usage telemetry enabled.");
+            }
+        }
+        TelemetrySubcommand::Disable => {
+            let persisted = crate::telemetry::set_usage_telemetry_enabled(false);
+            if !persisted {
+                anyhow::bail!("failed to persist telemetry preference");
+            }
+            println!("Anonymous usage telemetry disabled. No events will be sent.");
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 #[path = "commands_tests.rs"]
 mod tests;

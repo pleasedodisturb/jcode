@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use super::args::{
     AmbientCommand, Args, AuthCommand, CloudCommand, CloudSessionsCommand, Command, MemoryCommand,
-    ModelCommand, ProviderCommand, RestartCommand, ServerCommand, SessionCommand,
+    ModelCommand, ProviderCommand, RestartCommand, ServerCommand, SessionCommand, TelemetryCommand,
     TranscriptModeArg,
 };
 use crate::{
@@ -372,6 +372,9 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
         Some(Command::Memory(subcmd)) => {
             commands::run_memory_command(map_memory_subcommand(subcmd))?;
         }
+        Some(Command::Telemetry(subcmd)) => {
+            commands::run_telemetry_command(map_telemetry_subcommand(subcmd))?;
+        }
         Some(Command::Session(subcmd)) => match subcmd {
             SessionCommand::Rename {
                 session,
@@ -683,6 +686,14 @@ fn map_memory_subcommand(subcmd: MemoryCommand) -> commands::MemorySubcommand {
         },
         MemoryCommand::Stats => commands::MemorySubcommand::Stats,
         MemoryCommand::ClearTest => commands::MemorySubcommand::ClearTest,
+    }
+}
+
+fn map_telemetry_subcommand(subcmd: TelemetryCommand) -> commands::TelemetrySubcommand {
+    match subcmd {
+        TelemetryCommand::Status { json } => commands::TelemetrySubcommand::Status { json },
+        TelemetryCommand::Enable => commands::TelemetrySubcommand::Enable,
+        TelemetryCommand::Disable => commands::TelemetrySubcommand::Disable,
     }
 }
 

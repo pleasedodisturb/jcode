@@ -145,6 +145,85 @@ fn test_do_not_track() {
 }
 
 #[test]
+fn opt_out_source_reports_the_specific_env_var() {
+    // "disabled" is not actionable on its own: the user needs to know which
+    // mechanism did it, because only one of the three is CLI-reversible.
+    let _guard = lock_test_env();
+    jcode_core::env::set_var("JCODE_NO_TELEMETRY", "1");
+    assert_eq!(
+        opt_out_source(),
+        Some(TelemetryOptOutSource::EnvJcodeNoTelemetry)
+    );
+    jcode_core::env::remove_var("JCODE_NO_TELEMETRY");
+
+    jcode_core::env::set_var("DO_NOT_TRACK", "1");
+    assert_eq!(opt_out_source(), Some(TelemetryOptOutSource::EnvDoNotTrack));
+    jcode_core::env::remove_var("DO_NOT_TRACK");
+}
+
+#[test]
+fn env_opt_out_takes_precedence_over_the_marker_file() {
+    // `is_enabled` checks env before the marker, so the reported source must
+    // agree. If it did not, `jcode telemetry enable` would claim to fix a
+    // situation it cannot fix.
+    let _guard = lock_test_env();
+    jcode_core::env::set_var("JCODE_NO_TELEMETRY", "1");
+    // Regardless of marker state on this machine, env wins.
+    let source = opt_out_source().expect("env opt-out must be reported");
+    assert_eq!(source, TelemetryOptOutSource::EnvJcodeNoTelemetry);
+    assert!(
+        !source.is_reversible_by_cli(),
+        "an env opt-out must not claim to be CLI-reversible"
+    );
+    jcode_core::env::remove_var("JCODE_NO_TELEMETRY");
+}
+
+#[test]
+fn opt_out_labels_are_stable_and_distinct() {
+    // These labels are consumed by `--json`, so they are API.
+    let labels = [
+        TelemetryOptOutSource::EnvJcodeNoTelemetry.label(),
+        TelemetryOptOutSource::EnvDoNotTrack.label(),
+        TelemetryOptOutSource::Marker.label(),
+    ];
+    let unique: std::collections::HashSet<_> = labels.iter().collect();
+    assert_eq!(unique.len(), labels.len(), "labels must be distinguishable");
+    assert!(!TelemetryOptOutSource::EnvJcodeNoTelemetry.is_reversible_by_cli());
+    assert!(!TelemetryOptOutSource::EnvDoNotTrack.is_reversible_by_cli());
+    assert!(
+        TelemetryOptOutSource::Marker.is_reversible_by_cli(),
+        "the marker is exactly the opt-out the CLI owns"
+    );
+}
+
+#[test]
+fn status_agrees_with_is_enabled_and_never_creates_an_id() {
+    // Asking "what is my telemetry state?" must not be the act that assigns an
+    // anonymous identifier to someone who has never sent an event.
+    let _guard = lock_test_env();
+    jcode_core::env::set_var("JCODE_NO_TELEMETRY", "1");
+
+    let existed_before = telemetry_id_path().map(|p| p.exists()).unwrap_or(false);
+    let snapshot = status();
+    let exists_after = telemetry_id_path().map(|p| p.exists()).unwrap_or(false);
+
+    assert_eq!(
+        existed_before, exists_after,
+        "status() must not create the telemetry id file"
+    );
+    assert!(!snapshot.enabled);
+    assert_eq!(snapshot.enabled, is_enabled(), "status must not disagree");
+    assert!(
+        !snapshot.content_sharing,
+        "content sharing is impossible while telemetry is disabled"
+    );
+    assert_eq!(snapshot.endpoint, TELEMETRY_ENDPOINT);
+    assert_eq!(snapshot.schema_version, TELEMETRY_SCHEMA_VERSION);
+
+    jcode_core::env::remove_var("JCODE_NO_TELEMETRY");
+}
+
+#[test]
 fn test_is_ci_detects_ci_env() {
     let _guard = lock_test_env();
     // Clear any inherited CI markers so the baseline is deterministic.

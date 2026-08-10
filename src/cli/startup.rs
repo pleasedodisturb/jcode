@@ -113,8 +113,16 @@ pub async fn run() -> Result<()> {
     perf::init_background();
     startup_profile::mark("perf_init");
 
-    telemetry::record_install_if_first_run();
-    telemetry::record_upgrade_if_needed();
+    // `jcode telemetry ...` is the command users reach for to inspect or turn
+    // off telemetry. Emitting an install/upgrade event (and creating an install
+    // ID) on the way to running it would mean that asking "what do you collect?"
+    // is itself collected, and that `telemetry disable` transmits one last event
+    // before honoring the opt-out. Args are parsed further down, so detect this
+    // subcommand straight from argv.
+    if !is_telemetry_subcommand_invocation() {
+        telemetry::record_install_if_first_run();
+        telemetry::record_upgrade_if_needed();
+    }
     startup_profile::mark("telemetry_check");
 
     let args = parse_and_prepare_args()?;
@@ -405,6 +413,18 @@ fn report_main_error(error: &anyhow::Error) {
     }
 }
 
+/// True when argv invokes `jcode telemetry ...`.
+///
+/// This runs before clap parsing, so it deliberately only looks at the first
+/// positional argument and ignores global flags that may follow.
+fn is_telemetry_subcommand_invocation() -> bool {
+    args_are_telemetry_subcommand(std::env::args().skip(1))
+}
+
+fn args_are_telemetry_subcommand(args: impl IntoIterator<Item = String>) -> bool {
+    args.into_iter().next().as_deref() == Some("telemetry")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -446,6 +466,41 @@ mod tests {
                 .to_string()
                 .contains("--remote-working-dir must be an absolute path")
         );
+    }
+
+    fn argv(args: &[&str]) -> Vec<String> {
+        args.iter().map(|arg| (*arg).to_string()).collect()
+    }
+
+    #[test]
+    fn telemetry_subcommand_is_detected_before_clap_parsing() {
+        assert!(args_are_telemetry_subcommand(argv(&["telemetry"])));
+        assert!(args_are_telemetry_subcommand(argv(&[
+            "telemetry",
+            "status"
+        ])));
+        assert!(args_are_telemetry_subcommand(argv(&[
+            "telemetry",
+            "status",
+            "--json"
+        ])));
+        assert!(args_are_telemetry_subcommand(argv(&[
+            "telemetry",
+            "disable"
+        ])));
+    }
+
+    #[test]
+    fn other_commands_are_not_treated_as_telemetry_subcommand() {
+        assert!(!args_are_telemetry_subcommand(argv(&[])));
+        assert!(!args_are_telemetry_subcommand(argv(&["version"])));
+        assert!(!args_are_telemetry_subcommand(argv(&["--help"])));
+        // Only the leading positional counts: a later `telemetry` token (e.g. a
+        // prompt or a path) must not silently suppress install telemetry.
+        assert!(!args_are_telemetry_subcommand(argv(&[
+            "run",
+            "tell me about telemetry"
+        ])));
     }
 
     #[test]

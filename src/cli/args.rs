@@ -297,6 +297,10 @@ pub(crate) enum Command {
     #[command(subcommand)]
     Memory(MemoryCommand),
 
+    /// Inspect and change anonymous usage telemetry settings
+    #[command(subcommand)]
+    Telemetry(TelemetryCommand),
+
     /// Session management commands
     #[command(subcommand)]
     Session(SessionCommand),
@@ -1063,6 +1067,22 @@ pub(crate) enum MemoryCommand {
 
     /// Clear test memory storage (used by debug sessions)
     ClearTest,
+}
+
+#[derive(Subcommand, Debug)]
+pub(crate) enum TelemetryCommand {
+    /// Show whether telemetry is enabled, why, and what is sent
+    Status {
+        /// Emit machine-readable JSON instead of a human summary
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Enable anonymous usage telemetry
+    Enable,
+
+    /// Disable anonymous usage telemetry
+    Disable,
 }
 
 #[cfg(test)]

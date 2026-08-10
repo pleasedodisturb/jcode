@@ -352,21 +352,39 @@ Agent-time, autonomy, and pain-attribution fields require the D1 migration in `t
 Any of these methods will disable telemetry completely:
 
 ```bash
-# Option 1: Environment variable
+# Option 1: The CLI (writes the marker file below)
+jcode telemetry disable
+
+# Option 2: Environment variable
 export JCODE_NO_TELEMETRY=1
 
-# Option 2: Standard DO_NOT_TRACK (https://consoledonottrack.com/)
+# Option 3: Standard DO_NOT_TRACK (https://consoledonottrack.com/)
 export DO_NOT_TRACK=1
 
-# Option 3: File-based opt-out
+# Option 4: File-based opt-out
 touch ~/.jcode/no_telemetry
 ```
 
 When opted out, zero network requests are made. The telemetry module short-circuits immediately.
 
+The environment variables take precedence over the marker file, so
+`jcode telemetry enable` cannot override them. It says so rather than
+reporting a success that would not take effect.
+
+To see the current state, including which mechanism disabled it:
+
+```bash
+jcode telemetry status
+jcode telemetry status --json   # for scripts
+```
+
+`jcode telemetry` commands are themselves exempt from install/upgrade
+telemetry, so inspecting or disabling telemetry never sends an event and never
+creates an install ID.
+
 ## Verification
 
-This is open source. The entire telemetry implementation is in [`src/telemetry.rs`](./src/telemetry.rs) - you can read exactly what gets sent. There are no other network calls related to telemetry anywhere in the codebase.
+This is open source. The entire telemetry implementation is in [`crates/jcode-telemetry-core/src/`](./crates/jcode-telemetry-core/src/) - you can read exactly what gets sent. There are no other network calls related to telemetry anywhere in the codebase.
 
 ## Data Retention
 

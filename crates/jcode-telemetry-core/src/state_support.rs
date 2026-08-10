@@ -269,6 +269,19 @@ pub(super) fn is_first_run() -> bool {
     telemetry_id_path().map(|p| !p.exists()).unwrap_or(false)
 }
 
+/// Read the persisted install ID **without creating one**.
+///
+/// [`get_or_create_id`] is the right call on an emit path, where an ID is
+/// needed and generating one is expected. It is the wrong call for reporting,
+/// because merely asking "what is my telemetry state?" must not be the thing
+/// that assigns a fresh identifier to a user who has never sent an event.
+pub(super) fn read_existing_id() -> Option<String> {
+    let path = telemetry_id_path()?;
+    let id = std::fs::read_to_string(&path).ok()?;
+    let id = id.trim().to_string();
+    if id.is_empty() { None } else { Some(id) }
+}
+
 pub(super) fn version() -> String {
     jcode_build_meta::pkg_version().to_string()
 }

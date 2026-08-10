@@ -28,6 +28,7 @@ pub(crate) fn initial_title(args: &Args) -> String {
         Some(Command::Auth(_)) => "jcode auth".to_string(),
         Some(Command::Provider(_)) => "jcode provider".to_string(),
         Some(Command::Memory(_)) => "jcode memory".to_string(),
+        Some(Command::Telemetry(_)) => "jcode telemetry".to_string(),
         Some(Command::Session(_)) => "jcode session".to_string(),
         Some(Command::Ambient(subcommand)) => match subcommand {
             AmbientCommand::RunVisible => "jcode ambient visible".to_string(),
@@ -124,6 +125,20 @@ mod tests {
         with_selfdev_env_removed(|| {
             let args = Args::parse_from(["jcode", "self-dev"]);
             assert_eq!(initial_title(&args), "jcode:selfdev");
+        });
+    }
+
+    #[test]
+    fn initial_title_labels_telemetry_command() {
+        with_selfdev_env_removed(|| {
+            for argv in [
+                ["jcode", "telemetry", "status"],
+                ["jcode", "telemetry", "enable"],
+                ["jcode", "telemetry", "disable"],
+            ] {
+                let args = Args::parse_from(argv);
+                assert_eq!(initial_title(&args), "jcode telemetry");
+            }
         });
     }
 

@@ -532,6 +532,96 @@ pub struct RuntimeProvenance {
     pub ran_from_cargo: bool,
 }
 
+/// Why telemetry is in its current state.
+///
+/// This exists because "disabled" alone is not actionable: a user who set
+/// `DO_NOT_TRACK` in one shell and a user who ran `jcode telemetry disable`
+/// have the same `enabled == false` but very different next steps, and only one
+/// of them can be changed by this CLI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TelemetryOptOutSource {
+    /// `JCODE_NO_TELEMETRY` is set. Wins over the marker file.
+    EnvJcodeNoTelemetry,
+    /// `DO_NOT_TRACK` is set. Wins over the marker file.
+    EnvDoNotTrack,
+    /// The persisted `~/.jcode/no_telemetry` marker exists.
+    Marker,
+}
+
+impl TelemetryOptOutSource {
+    /// Stable identifier for scripts and `--json` consumers.
+    pub fn label(self) -> &'static str {
+        match self {
+            TelemetryOptOutSource::EnvJcodeNoTelemetry => "env:JCODE_NO_TELEMETRY",
+            TelemetryOptOutSource::EnvDoNotTrack => "env:DO_NOT_TRACK",
+            TelemetryOptOutSource::Marker => "file:~/.jcode/no_telemetry",
+        }
+    }
+
+    /// Whether this opt-out can be reversed by `jcode telemetry enable`.
+    /// Environment opt-outs cannot: removing the marker would not re-enable
+    /// anything, so promising otherwise would be a lie.
+    pub fn is_reversible_by_cli(self) -> bool {
+        matches!(self, TelemetryOptOutSource::Marker)
+    }
+}
+
+/// A snapshot of telemetry state, for reporting only.
+///
+/// Reading this never creates an install ID and never sends anything.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TelemetryStatus {
+    /// Whether anonymous usage telemetry would be sent right now.
+    pub enabled: bool,
+    /// Set when `enabled == false`, explaining which mechanism disabled it.
+    pub opt_out_source: Option<TelemetryOptOutSource>,
+    /// Whether prompt/transcript content sharing is opted in. Separate, more
+    /// sensitive consent; always false when `enabled` is false.
+    pub content_sharing: bool,
+    /// The persisted anonymous install ID, if one has been generated. `None`
+    /// means no event has ever been sent from this install.
+    pub install_id: Option<String>,
+    /// The endpoint events would be sent to, so the report is self-contained.
+    pub endpoint: &'static str,
+    /// Payload schema version.
+    pub schema_version: u32,
+    /// Build provenance, which decides whether events are filtered as dev noise.
+    pub provenance: RuntimeProvenance,
+}
+
+/// Resolve which mechanism disabled telemetry, in the same precedence order
+/// [`is_enabled`] applies. Returns `None` when telemetry is enabled.
+///
+/// Precedence matters and is asserted by tests: env wins over the marker,
+/// because env is what `is_enabled` checks first and is not CLI-reversible.
+pub fn opt_out_source() -> Option<TelemetryOptOutSource> {
+    if std::env::var("JCODE_NO_TELEMETRY").is_ok() {
+        return Some(TelemetryOptOutSource::EnvJcodeNoTelemetry);
+    }
+    if std::env::var("DO_NOT_TRACK").is_ok() {
+        return Some(TelemetryOptOutSource::EnvDoNotTrack);
+    }
+    if opt_out_marker_path().map(|p| p.exists()).unwrap_or(false) {
+        return Some(TelemetryOptOutSource::Marker);
+    }
+    None
+}
+
+/// Snapshot the current telemetry state. Pure reporting: no ID creation, no
+/// network, no marker writes.
+pub fn status() -> TelemetryStatus {
+    let opt_out = opt_out_source();
+    TelemetryStatus {
+        enabled: opt_out.is_none(),
+        opt_out_source: opt_out,
+        content_sharing: content_sharing_enabled(),
+        install_id: read_existing_id(),
+        endpoint: TELEMETRY_ENDPOINT,
+        schema_version: TELEMETRY_SCHEMA_VERSION,
+        provenance: runtime_provenance(),
+    }
+}
+
 pub fn runtime_provenance() -> RuntimeProvenance {
     RuntimeProvenance {
         build_channel: build_channel(),
