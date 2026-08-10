@@ -24,6 +24,9 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const TELEMETRY_ENDPOINT: &str = "https://telemetry.jcode.sh/v1/event";
+/// Redirects telemetry delivery, so contributors can exercise telemetry code
+/// paths against a local sink instead of production.
+const TELEMETRY_ENDPOINT_ENV: &str = "JCODE_TELEMETRY_ENDPOINT";
 const ASYNC_SEND_TIMEOUT: Duration = Duration::from_secs(5);
 const BACKGROUND_QUEUE_CAPACITY: usize = 2048;
 const BLOCKING_INSTALL_TIMEOUT: Duration = Duration::from_millis(1200);
@@ -582,7 +585,12 @@ pub struct TelemetryStatus {
     /// means no event has ever been sent from this install.
     pub install_id: Option<String>,
     /// The endpoint events would be sent to, so the report is self-contained.
-    pub endpoint: &'static str,
+    pub endpoint: String,
+    /// True when `JCODE_TELEMETRY_ENDPOINT` redirected delivery away from the
+    /// production endpoint. Surfaced so a redirect is never invisible state.
+    pub endpoint_overridden: bool,
+    /// True when delivery is suppressed because the override was rejected.
+    pub endpoint_override_invalid: bool,
     /// Payload schema version.
     pub schema_version: u32,
     /// Build provenance, which decides whether events are filtered as dev noise.
@@ -611,12 +619,19 @@ pub fn opt_out_source() -> Option<TelemetryOptOutSource> {
 /// network, no marker writes.
 pub fn status() -> TelemetryStatus {
     let opt_out = opt_out_source();
+    // Resolve once: `resolved_endpoint` warns on a rejected override, and
+    // calling it per field would emit that warning several times per command.
+    let resolved = resolved_endpoint();
     TelemetryStatus {
         enabled: opt_out.is_none(),
         opt_out_source: opt_out,
         content_sharing: content_sharing_enabled(),
         install_id: read_existing_id(),
-        endpoint: TELEMETRY_ENDPOINT,
+        endpoint_overridden: resolved
+            .as_deref()
+            .is_some_and(|endpoint| endpoint != TELEMETRY_ENDPOINT),
+        endpoint_override_invalid: resolved.is_none(),
+        endpoint: resolved.unwrap_or_else(|| "(delivery suppressed)".to_string()),
         schema_version: TELEMETRY_SCHEMA_VERSION,
         provenance: runtime_provenance(),
     }
@@ -1247,10 +1262,76 @@ pub fn record_command_family(command: &str) {
     maybe_emit_session_start();
 }
 
+/// True when `url` points at the local machine.
+///
+/// The override exists for local development, so it is restricted to loopback
+/// hosts. A `JCODE_TELEMETRY_ENDPOINT` that could name any host would turn an
+/// environment variable into a way to silently redirect a user's telemetry to
+/// a third party, which is a worse problem than the one this solves.
+fn is_local_endpoint(url: &str) -> bool {
+    let Some(rest) = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    // Strip any userinfo, so `http://localhost@evil.com/` is judged on
+    // `evil.com` rather than on the part before the `@`.
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = match authority.rsplit_once('@') {
+        Some((_userinfo, after)) => after,
+        None => authority,
+    };
+    let host = match host_port.rsplit_once(':') {
+        // Only treat a trailing `:digits` as a port. An IPv6 literal is
+        // bracketed (`[::1]:8080`), so after splitting, a host ending in `]`
+        // is the complete literal and the digits really were a port.
+        Some((host, port)) if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => host,
+        _ => host_port,
+    };
+    // `0.0.0.0` and `[::]` are deliberately excluded. They are bind-all
+    // addresses rather than destinations, so accepting them would widen the
+    // rule for no practical gain.
+    if matches!(host, "localhost" | "::1" | "[::1]") {
+        return true;
+    }
+    // The whole 127.0.0.0/8 range is loopback, not just 127.0.0.1.
+    host.parse::<std::net::Ipv4Addr>()
+        .is_ok_and(|addr| addr.is_loopback())
+}
+
+/// The endpoint telemetry should be delivered to, or `None` when delivery must
+/// not happen.
+///
+/// Returning `None` for a malformed or non-local override is deliberate:
+/// falling back to production would send events to the real endpoint precisely
+/// when someone was trying to avoid that, which is the failure this override
+/// exists to prevent.
+fn resolved_endpoint() -> Option<String> {
+    let Ok(override_url) = std::env::var(TELEMETRY_ENDPOINT_ENV) else {
+        return Some(TELEMETRY_ENDPOINT.to_string());
+    };
+    let trimmed = override_url.trim();
+    if trimmed.is_empty() {
+        return Some(TELEMETRY_ENDPOINT.to_string());
+    }
+    if !is_local_endpoint(trimmed) {
+        logging::warn(&format!(
+            "{TELEMETRY_ENDPOINT_ENV} must be a loopback URL (http://localhost:PORT/...); \
+             refusing to send telemetry to {trimmed} and suppressing delivery"
+        ));
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
 fn post_payload(payload: serde_json::Value, timeout: Duration) -> bool {
     if TELEMETRY_PERMANENTLY_REJECTED.load(Ordering::Relaxed) {
         return false;
     }
+    let Some(endpoint) = resolved_endpoint() else {
+        return false;
+    };
     let client = TELEMETRY_HTTP_CLIENT.get_or_init(|| {
         reqwest::blocking::Client::builder()
             .user_agent(jcode_provider_core::JCODE_USER_AGENT)
@@ -1258,7 +1339,7 @@ fn post_payload(payload: serde_json::Value, timeout: Duration) -> bool {
             .expect("telemetry HTTP client should build")
     });
     match client
-        .post(TELEMETRY_ENDPOINT)
+        .post(&endpoint)
         .timeout(timeout)
         .json(&payload)
         .send()

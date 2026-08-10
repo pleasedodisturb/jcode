@@ -3415,6 +3415,14 @@ fn format_telemetry_status(status: &crate::telemetry::TelemetryStatus) -> String
     }
 
     out.push_str(&format!("Endpoint: {}\n", status.endpoint));
+    if status.endpoint_override_invalid {
+        out.push_str(
+            "  JCODE_TELEMETRY_ENDPOINT is set to a non-loopback URL, so delivery is\n  \
+             suppressed. Use http://localhost:PORT/... or unset it.\n",
+        );
+    } else if status.endpoint_overridden {
+        out.push_str("  Redirected by JCODE_TELEMETRY_ENDPOINT (local development).\n");
+    }
     out.push_str(&format!("Schema version: {}\n", status.schema_version));
     out.push_str(&format!(
         "Build channel: {} (git checkout: {}, CI: {}, cargo: {})\n",
@@ -3441,6 +3449,8 @@ fn telemetry_status_json(status: &crate::telemetry::TelemetryStatus) -> serde_js
         "content_sharing": status.content_sharing,
         "install_id": status.install_id,
         "endpoint": status.endpoint,
+        "endpoint_overridden": status.endpoint_overridden,
+        "endpoint_override_invalid": status.endpoint_override_invalid,
         "schema_version": status.schema_version,
         "build_channel": status.provenance.build_channel,
         "is_git_checkout": status.provenance.is_git_checkout,

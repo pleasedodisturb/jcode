@@ -386,6 +386,28 @@ creates an install ID.
 
 This is open source. The entire telemetry implementation is in [`crates/jcode-telemetry-core/src/`](./crates/jcode-telemetry-core/src/) - you can read exactly what gets sent. There are no other network calls related to telemetry anywhere in the codebase.
 
+### Seeing the payloads yourself
+
+If reading the code is not enough, point jcode at your own local collector and
+inspect what actually arrives:
+
+```bash
+# Anything that answers POST works, e.g. a tiny local HTTP server on port 8787
+export JCODE_TELEMETRY_ENDPOINT=http://localhost:8787/v1/event
+jcode telemetry status   # confirms the override is active
+```
+
+Only loopback URLs are accepted (`localhost`, the `127.0.0.0/8` range, and
+`::1`). Bind-all addresses such as `0.0.0.0` are refused, since they are not
+destinations. If the variable is set to anything else, or to a URL that cannot
+be parsed, delivery is suppressed entirely rather than falling back to the
+default endpoint, because falling back would send events to the real endpoint
+at exactly the moment someone was trying to avoid it. `jcode telemetry status`
+reports which of these states you are in.
+
+This is a debugging and auditing aid, not an opt-out. To actually turn telemetry
+off, use one of the methods above.
+
 ## Data Retention
 
 Telemetry data is used in aggregate (install count, active users, provider distribution, session success/crash rates, feature-level counts). Individual event records are retained for up to 12 months and then deleted.

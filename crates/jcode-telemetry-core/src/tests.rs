@@ -1103,3 +1103,98 @@ fn test_begin_session_closes_superseded_session() {
 fn test_superseded_reason_has_label() {
     assert_eq!(SessionEndReason::Superseded.as_str(), "superseded");
 }
+
+#[test]
+fn endpoint_override_defaults_to_production_when_unset() {
+    let _guard = lock_test_env();
+    jcode_core::env::remove_var("JCODE_TELEMETRY_ENDPOINT");
+    assert_eq!(resolved_endpoint().as_deref(), Some(TELEMETRY_ENDPOINT));
+}
+
+#[test]
+fn endpoint_override_accepts_loopback_urls() {
+    let _guard = lock_test_env();
+    for url in [
+        "http://localhost:8787/v1/event",
+        "http://127.0.0.1:3000/collect",
+        // The whole 127.0.0.0/8 range is loopback.
+        "http://127.0.0.2:3000/collect",
+        "https://localhost/v1/event",
+        "http://[::1]:8080/v1/event",
+    ] {
+        jcode_core::env::set_var("JCODE_TELEMETRY_ENDPOINT", url);
+        assert_eq!(
+            resolved_endpoint().as_deref(),
+            Some(url),
+            "loopback override {url} should be honored"
+        );
+    }
+    jcode_core::env::remove_var("JCODE_TELEMETRY_ENDPOINT");
+}
+
+#[test]
+fn endpoint_override_suppresses_delivery_for_non_loopback_urls() {
+    let _guard = lock_test_env();
+    // A rejected override must never fall back to production: that would send
+    // events to the real endpoint exactly when someone tried to avoid it.
+    for url in [
+        "https://evil.example.com/v1/event",
+        // Userinfo must not be mistaken for the host.
+        "http://localhost@evil.example.com/v1/event",
+        // A host that merely starts with a loopback name is not loopback.
+        "http://localhost.evil.example.com/v1/event",
+        // Bind-all addresses are not destinations.
+        "http://0.0.0.0:8787/v1/event",
+        "http://[::]:8787/v1/event",
+        // A public address that merely contains loopback digits.
+        "http://8.127.0.0.1/v1/event",
+        // Non-HTTP schemes are not usable endpoints.
+        "file:///tmp/telemetry.json",
+        "not a url",
+    ] {
+        jcode_core::env::set_var("JCODE_TELEMETRY_ENDPOINT", url);
+        assert_eq!(
+            resolved_endpoint(),
+            None,
+            "override {url} must suppress delivery rather than fall back to production"
+        );
+    }
+    jcode_core::env::remove_var("JCODE_TELEMETRY_ENDPOINT");
+}
+
+#[test]
+fn endpoint_override_ignores_blank_values() {
+    let _guard = lock_test_env();
+    // An empty or whitespace value is an unset-shaped mistake, not an attempt
+    // to redirect, so it keeps the production default.
+    for blank in ["", "   "] {
+        jcode_core::env::set_var("JCODE_TELEMETRY_ENDPOINT", blank);
+        assert_eq!(resolved_endpoint().as_deref(), Some(TELEMETRY_ENDPOINT));
+    }
+    jcode_core::env::remove_var("JCODE_TELEMETRY_ENDPOINT");
+}
+
+#[test]
+fn status_reports_endpoint_override_state() {
+    let _guard = lock_test_env();
+
+    jcode_core::env::set_var("JCODE_TELEMETRY_ENDPOINT", "http://localhost:8787/v1/event");
+    let redirected = status();
+    assert_eq!(redirected.endpoint, "http://localhost:8787/v1/event");
+    assert!(redirected.endpoint_overridden);
+    assert!(!redirected.endpoint_override_invalid);
+
+    jcode_core::env::set_var("JCODE_TELEMETRY_ENDPOINT", "https://evil.example.com/x");
+    let rejected = status();
+    assert!(rejected.endpoint_override_invalid);
+    assert_ne!(
+        rejected.endpoint, TELEMETRY_ENDPOINT,
+        "a rejected override must not report the production endpoint as active"
+    );
+
+    jcode_core::env::remove_var("JCODE_TELEMETRY_ENDPOINT");
+    let normal = status();
+    assert_eq!(normal.endpoint, TELEMETRY_ENDPOINT);
+    assert!(!normal.endpoint_overridden);
+    assert!(!normal.endpoint_override_invalid);
+}
